@@ -1,11 +1,14 @@
 // CJ Burst - plugin AML untuk GTA SA 2.10 ARM64
-// Tekan tombol kuning: 30 detik kebal, damage 4x, lari tanpa capek, layar merah.
+// Bunuh 20 NPC, lalu tekan tombol: 30 detik kebal, damage 4x, gerak cepat, layar merah.
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include "ikon.h"
 #include <sys/stat.h>
 #define STB_IMAGE_IMPLEMENTATION
@@ -52,6 +55,28 @@ static float TOMBOL_X = 0.04f, TOMBOL_Y = 0.45f, TOMBOL_UKURAN = 0.12f;
 // warna efek layar, kekuatannya (0-255), dan lama denyut
 static float MERAH = 200, HIJAU = 20, BIRU = 0, TEBAL = 80, DENYUT_MS = 800, BAR = 1, DURASI_DETIK = 30;
 
+// syarat kill, kecepatan gerak CJ, sembunyikan tombol saat misi
+static float BUTUH_KILL = 20, CEPAT = 1.5f, SEMBUNYI_MISI = 1;
+static int jumlahKill = 0;
+static void* korbanTerakhir[32];
+static int urutKorban = 0;
+
+static bool (*SedangMisi)();
+static void* (*FindPlayerVehicle)(int, bool);
+static bool* cutsceneJalan;
+
+static bool TombolSembunyi()
+{
+    if (*cutsceneJalan || Field<uint8_t>(theCamera, 67) /* layar sinema */) return true;
+    return SEMBUNYI_MISI > 0 && SedangMisi();
+}
+
+static float Isi() // 0.0 - 1.0
+{
+    if (BUTUH_KILL < 1 || jumlahKill >= BUTUH_KILL) return 1.0f;
+    return jumlahKill / BUTUH_KILL;
+}
+
 static CRect KotakTombol()
 {
     float w = (float)*(int*)(rsGlobal + 8);
@@ -62,7 +87,7 @@ static CRect KotakTombol()
 
 DECL_HOOKv(Sentuh, int jenis, int jari, int x, int y)
 {
-    if (jenis == 2) { // jari menekan layar
+    if (jenis == 2 && rsGlobal && !TombolSembunyi()) { // jari menekan layar
         CRect k = KotakTombol();
         if (x >= k.left && x <= k.right && y >= k.top && y <= k.bottom) ditekan = true;
     }
@@ -79,7 +104,7 @@ static SLPlayItf pemutar[S_JUMLAH];
 
 static void MuatSatu(int i, const char* folder, const char* nama, bool ulang)
 {
-    char file[512], uri[540];
+    char file[512];
     const char* jenis[] = { "mp3", "ogg", "wav" };
     FILE* f = nullptr;
     for (int n = 0; n < 3 && !f; n++) {
@@ -88,9 +113,11 @@ static void MuatSatu(int i, const char* folder, const char* nama, bool ulang)
     }
     if (!f) { logger->Error("Suara %s tidak ada di %s", nama, folder); return; }
     fclose(f);
-    snprintf(uri, sizeof(uri), "file://%s", file);
+    // dibuka oleh game sendiri: pemutar Android tidak boleh membaca Android/data
+    int fd = open(file, O_RDONLY);
+    if (fd < 0) return;
 
-    SLDataLocator_URI lokasi = { SL_DATALOCATOR_URI, (SLchar*)uri };
+    SLDataLocator_AndroidFD lokasi = { SL_DATALOCATOR_ANDROIDFD, fd, 0, SL_DATALOCATOR_ANDROIDFD_USE_FILE_SIZE };
     SLDataFormat_MIME format = { SL_DATAFORMAT_MIME, nullptr, SL_CONTAINERTYPE_UNSPECIFIED };
     SLDataSource sumber = { &lokasi, &format };
     SLDataLocator_OutputMix keluar = { SL_DATALOCATOR_OUTPUTMIX, mixer };
@@ -142,7 +169,8 @@ static void MuatSetting(const char* folder)
         { "durasi", &DURASI_DETIK, 1, 600 }, { "damage", &KALI_DAMAGE, 1, 100 },
         { "getar", &GETAR, 0, 1 }, { "merah", &MERAH, 0, 255 }, { "hijau", &HIJAU, 0, 255 },
         { "biru", &BIRU, 0, 255 }, { "tebal", &TEBAL, 0, 255 }, { "denyut", &DENYUT_MS, 100, 10000 },
-        { "bar", &BAR, 0, 1 }, { "tombol_x", &TOMBOL_X, 0, 1 }, { "tombol_y", &TOMBOL_Y, 0, 1 },
+        { "bar", &BAR, 0, 1 }, { "butuh_kill", &BUTUH_KILL, 0, 1000 }, { "cepat", &CEPAT, 1, 2.5f },
+        { "sembunyi_misi", &SEMBUNYI_MISI, 0, 1 }, { "tombol_x", &TOMBOL_X, 0, 1 }, { "tombol_y", &TOMBOL_Y, 0, 1 },
         { "tombol_ukuran", &TOMBOL_UKURAN, 0.03f, 0.5f } };
 
     char file[512], baris[128], nama[32];
@@ -225,7 +253,8 @@ DECL_HOOKv(GameProcess)
     ditekan = false;
 
     if (!aktif) {
-        if (!tap || Field<float>(ped, OFF_HEALTH) <= 0.0f) return;
+        if (!tap || TombolSembunyi() || Isi() < 1.0f || Field<float>(ped, OFF_HEALTH) <= 0.0f) return;
+        jumlahKill = 0;
         aktif = true;
         pemain = ped;
         mulai = *gameTime;
@@ -250,11 +279,31 @@ DECL_HOOKv(GameProcess)
 
 DECL_HOOK(bool, ComputeDamage, Calc* self, void* korban, void* hasil, bool ngomong)
 {
+    void* cj = FindPlayerPed(-1);
     if (aktif) {
         if (korban == pemain) self->damage = 0.0f;
         else if (self->pelaku == pemain) self->damage *= KALI_DAMAGE;
     }
-    return ComputeDamage(self, korban, hasil, ngomong);
+
+    bool hidupSebelum = korban && Field<float>(korban, OFF_HEALTH) > 0.0f;
+    bool r = ComputeDamage(self, korban, hasil, ngomong);
+
+    // hitung NPC yang dibunuh CJ (termasuk ditabrak), tidak dihitung saat Burst
+    if (!aktif && cj && korban != cj && hidupSebelum && self->pelaku &&
+        (self->pelaku == cj || self->pelaku == FindPlayerVehicle(-1, false)) &&
+        Field<uint8_t>(hasil, 8) /* m_bKilled */) {
+        for (void* k : korbanTerakhir) if (k == korban) return r;
+        korbanTerakhir[urutKorban++ % 32] = korban;
+        jumlahKill++;
+    }
+    return r;
+}
+
+// percepat animasi CJ saja, dunia tetap normal
+DECL_HOOKv(UpdateAnim, void* clump, float waktu, bool layar)
+{
+    if (aktif && pemain && clump == Field<void*>(pemain, 32)) waktu *= CEPAT;
+    UpdateAnim(clump, waktu, layar);
 }
 
 DECL_HOOKv(HudDraw)
@@ -281,26 +330,24 @@ DECL_HOOKv(HudDraw)
         if (BAR > 0) DrawRect(bar, kuning);
     }
 
-    // tombol ikon
+    // tombol ikon: gelap = belum penuh, terang dari bawah sesuai jumlah kill
+    if (TombolSembunyi()) return;
     CRect k = KotakTombol();
-    if (jumlahGaris) {
-        float px = (k.right - k.left) / SISI;
-        for (int i = 0; i < jumlahGaris; i++) {
-            Garis& g = ikonCustom[i];
-            CRGBA c = g.warna;
-            if (aktif) { c.g /= 3; c.b /= 3; } // kemerahan saat aktif
-            CRect r = { k.left + g.x * px, k.top + g.y * px,
-                        k.left + (g.x + g.n) * px, k.top + (g.y + 1) * px };
-            DrawRect(r, c);
-        }
-    } else {
-        float px = (k.right - k.left) / 64.0f;
-        CRGBA warna = { 255, (uint8_t)(aktif ? 30 : 190), 0, 235 };
-        for (auto& r : IKON) {
-            CRect garis = { k.left + r[0] * px, k.top + r[1] * px,
-                            k.left + (r[0] + r[2]) * px, k.top + (r[1] + 1) * px };
-            DrawRect(garis, warna);
-        }
+    float isi = aktif ? 1.0f : Isi();
+    bool custom = jumlahGaris > 0;
+    int sisi = custom ? SISI : 64;
+    int total = custom ? jumlahGaris : (int)(sizeof(IKON) / sizeof(IKON[0]));
+    float px = (k.right - k.left) / sisi;
+    for (int i = 0; i < total; i++) {
+        int x = custom ? ikonCustom[i].x : IKON[i][0];
+        int y = custom ? ikonCustom[i].y : IKON[i][1];
+        int n = custom ? ikonCustom[i].n : IKON[i][2];
+        CRGBA c = custom ? ikonCustom[i].warna : CRGBA{ 255, 190, 0, 235 };
+        if (aktif) { c.g /= 3; c.b /= 3; }                 // merah saat aktif
+        else if (y < sisi * (1.0f - isi)) { c.r /= 4; c.g /= 4; c.b /= 4; } // gelap
+        CRect r = { k.left + x * px, k.top + y * px,
+                    k.left + (x + n) * px, k.top + (y + 1) * px };
+        DrawRect(r, c);
     }
 }
 
@@ -319,15 +366,20 @@ ON_MOD_LOAD()
     AMBIL(ResetSprint,     "_ZN10CPlayerPed17ResetSprintEnergyEv")
     AMBIL(DrawRect,        "_ZN9CSprite2d8DrawRectERK5CRectRK5CRGBA")
     AMBIL(CamShake,        "_ZN7CCamera8CamShakeEffff")
+    AMBIL(SedangMisi,        "_ZN11CTheScripts18IsPlayerOnAMissionEv")
+    AMBIL(FindPlayerVehicle, "_Z17FindPlayerVehicleib")
+    AMBIL(cutsceneJalan,     "_ZN12CCutsceneMgr10ms_runningE")
     AMBIL(gameTime,        "_ZN6CTimer22m_snTimeInMillisecondsE")
     AMBIL(rsGlobal,        "RsGlobal")
     AMBIL(theCamera,       "TheCamera")
 
-    void *pProses, *pDamage, *pHud, *pSentuh;
+    void *pProses, *pDamage, *pHud, *pSentuh, *pAnim;
     AMBIL(pProses, "_ZN5CGame7ProcessEv")
     AMBIL(pDamage, "_ZN28CPedDamageResponseCalculator21ComputeDamageResponseEP4CPedR18CPedDamageResponseb")
     AMBIL(pHud,    "_ZN4CHud4DrawEv")
     AMBIL(pSentuh, "_Z14AND_TouchEventiiii")
+    AMBIL(pAnim, "_Z32RpAnimBlendClumpUpdateAnimationsP7RpClumpfb")
+    HOOK(UpdateAnim, pAnim);
     HOOK(GameProcess, pProses);
     HOOK(ComputeDamage, pDamage);
     HOOK(HudDraw, pHud);
