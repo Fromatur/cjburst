@@ -1,0 +1,30 @@
+name: Build CJBurst
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile
+        run: |
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader aml
+          mkdir -p jni
+          cp main.cpp ikon.h jni/
+          cp -r aml/mod jni/mod
+          curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o jni/stb_image.h
+          cat > jni/Android.mk <<'EOF'
+          LOCAL_PATH := $(call my-dir)
+          include $(CLEAR_VARS)
+          LOCAL_MODULE := CJBurst64
+          LOCAL_SRC_FILES := main.cpp mod/logger.cpp
+          LOCAL_C_INCLUDES := $(LOCAL_PATH)
+          LOCAL_CPPFLAGS := -std=c++17 -O2
+          LOCAL_LDLIBS := -llog -lOpenSLES
+          include $(BUILD_SHARED_LIBRARY)
+          EOF
+          printf 'APP_ABI := arm64-v8a\nAPP_PLATFORM := android-21\nAPP_STL := c++_static\n' > jni/Application.mk
+          $ANDROID_NDK_HOME/ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CJBurst
+          path: libs/arm64-v8a/libCJBurst64.so
