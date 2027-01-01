@@ -236,9 +236,12 @@ static const char* CONFIG_BAWAAN =
     "volume_sfx = 80\n"
     "musik_saat_misi = 0\n"
     "musik_di_kendaraan = 0\n"
+    "matikan_musik_lain = 1\n"
 ;
 
 static float BAR_X = 0.32f, BAR_Y = 0.045f, BAR_LEBAR = 0.36f, BAR_TINGGI = 0.032f;
+
+static float MATIKAN_LAIN = 1;
 
 static void MuatSetting(const char* folder)
 {
@@ -246,7 +249,7 @@ static void MuatSetting(const char* folder)
         { "durasi", &DURASI_DETIK, 1, 600 }, { "damage", &KALI_DAMAGE, 1, 100 },
         { "getar", &GETAR, 0, 1 }, { "merah", &MERAH, 0, 255 }, { "hijau", &HIJAU, 0, 255 },
         { "biru", &BIRU, 0, 255 }, { "tebal", &TEBAL, 0, 255 }, { "denyut", &DENYUT_MS, 100, 10000 },
-        { "bar", &BAR, 0, 1 }, { "bar_x", &BAR_X, 0, 1 }, { "bar_y", &BAR_Y, 0, 1 },
+        { "bar", &BAR, 0, 1 }, { "matikan_musik_lain", &MATIKAN_LAIN, 0, 1 }, { "bar_x", &BAR_X, 0, 1 }, { "bar_y", &BAR_Y, 0, 1 },
         { "bar_lebar", &BAR_LEBAR, 0.1f, 0.9f }, { "bar_tinggi", &BAR_TINGGI, 0.01f, 0.1f }, { "butuh_kill", &BUTUH_KILL, 0, 1000 }, { "cepat", &CEPAT, 1, 2.5f },
         { "sembunyi_misi", &SEMBUNYI_MISI, 0, 1 },
         { "volume_musik", &VOL_MUSIK, 0, 100 }, { "volume_sfx", &VOL_SFX, 0, 100 },
@@ -283,6 +286,45 @@ static bool Ada(const char* folder)
         if (access(file, R_OK) == 0) return true;
     }
     return false;
+}
+
+// musik mod lain (wanted, gang war, dll.) yang diputar lewat BASS
+static int (*BassPause)();
+static int (*BassStart)();
+static unsigned (*BassStatus)(); // 1 = sedang jalan
+static bool bassKitaJeda = false;
+
+static void CariBASS()
+{
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (!f) return;
+    char baris[600];
+    while (!BassPause && fgets(baris, sizeof(baris), f)) {
+        char* jalur = strchr(baris, '/');
+        if (!jalur) continue;
+        jalur[strcspn(jalur, "\n")] = 0;
+        char* nama = strrchr(jalur, '/') + 1;
+        if (!strstr(nama, "bass") && !strstr(nama, "BASS") && !strstr(nama, "Bass")) continue;
+        void* h = aml->GetLibHandle(jalur);
+        if (!h) continue;
+        *(void**)&BassPause  = (void*)aml->GetSym(h, "BASS_Pause");
+        *(void**)&BassStart  = (void*)aml->GetSym(h, "BASS_Start");
+        *(void**)&BassStatus = (void*)aml->GetSym(h, "BASS_IsStarted");
+        if (catatan) fprintf(catatan, "BASS di %s: %s\n", jalur, BassPause ? "OK" : "tidak ada fungsinya");
+    }
+    fclose(f);
+}
+
+static void AturMusikLain()
+{
+    if (!BassPause || !BassStart || !BassStatus) return;
+    bool jeda = MATIKAN_LAIN > 0 && aktif && bolehMusik && pemutar[S_MUSIK];
+    if (jeda) {
+        if (BassStatus() == 1) { BassPause(); bassKitaJeda = true; } // diulang kalau mod lain menyalakan lagi
+    } else if (bassKitaJeda) {
+        BassStart(); // lanjut dari posisi terakhir
+        bassKitaJeda = false;
+    }
 }
 
 static void MuatFile()
@@ -345,6 +387,7 @@ static void MuatFile()
     MuatSatu(S_MUSIK, folder, "musik", true);
     MuatSatu(S_HABIS, folder, "habis", false);
     std::thread(JagaMusik).detach();
+    CariBASS();
     if (catatan) { fclose(catatan); catatan = nullptr; }
 }
 
@@ -378,6 +421,7 @@ DECL_HOOKv(GameProcess)
     if (!*pauseUser && !*pauseKode) detak = Sekarang();
     bolehMusik = (MUSIK_MISI > 0 || (!SedangMisi() && !*cutsceneJalan)) &&
                  (MUSIK_KENDARAAN > 0 || !FindPlayerVehicle(-1, false));
+    AturMusikLain();
     void* ped = FindPlayerPed(-1);
     if (!ped) { aktif = false; ditekan = false; mauMusik = false; return; }
 
