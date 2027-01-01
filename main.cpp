@@ -70,6 +70,17 @@ static void* (*FindPlayerVehicle)(int, bool);
 static bool* cutsceneJalan;
 static bool *pauseUser, *pauseKode;
 
+static void* mesinSuara; // AudioEngine milik game
+static bool (*RadioKendaraanAktif)(void*);
+static int8_t (*StasiunRadio)(void*);
+
+static bool RadioBunyi() // di kendaraan dan radionya disetel (bukan OFF)
+{
+    if (!FindPlayerVehicle(-1, false) || !RadioKendaraanAktif(mesinSuara)) return false;
+    int stasiun = StasiunRadio(mesinSuara);
+    return stasiun >= 1 && stasiun <= 12; // 13 = radio OFF
+}
+
 static bool TombolSembunyi()
 {
     if (*cutsceneJalan || Field<uint8_t>(theCamera, 67) /* layar sinema */) return true;
@@ -420,7 +431,7 @@ DECL_HOOKv(GameProcess)
     MuatFile();
     if (!*pauseUser && !*pauseKode) detak = Sekarang();
     bolehMusik = (MUSIK_MISI > 0 || (!SedangMisi() && !*cutsceneJalan)) &&
-                 (MUSIK_KENDARAAN > 0 || !FindPlayerVehicle(-1, false));
+                 (MUSIK_KENDARAAN > 0 || !RadioBunyi());
     AturMusikLain();
     void* ped = FindPlayerPed(-1);
     if (!ped) { aktif = false; ditekan = false; mauMusik = false; return; }
@@ -589,6 +600,9 @@ ON_MOD_LOAD()
     AMBIL(SedangMisi,        "_ZN11CTheScripts18IsPlayerOnAMissionEv")
     AMBIL(FindPlayerVehicle, "_Z17FindPlayerVehicleib")
     AMBIL(cutsceneJalan,     "_ZN12CCutsceneMgr10ms_runningE")
+    AMBIL(mesinSuara,          "AudioEngine")
+    AMBIL(RadioKendaraanAktif, "_ZN12CAudioEngine20IsVehicleRadioActiveEv")
+    AMBIL(StasiunRadio,        "_ZN12CAudioEngine24GetCurrentRadioStationIDEv")
     AMBIL(pauseUser,         "_ZN6CTimer11m_UserPauseE")
     AMBIL(pauseKode,         "_ZN6CTimer11m_CodePauseE")
     AMBIL(gameTime,        "_ZN6CTimer22m_snTimeInMillisecondsE")
